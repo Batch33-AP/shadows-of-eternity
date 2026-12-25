@@ -1,0 +1,55 @@
+name: Build Android APK
+on:
+  push:
+    branches: [claude/android-apk]
+    paths: ["index.html", "icon-512.png", "android-build/**", ".github/workflows/android-apk.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Prepare web files (offline, no service worker)
+        run: |
+          mkdir www
+          cp index.html manifest.json icon-192.png icon-512.png www/
+          # The app already ships every file, so the browser's service worker is not needed inside the APK.
+          sed -i 's|navigator.serviceWorker.register("sw.js")|Promise.resolve()|' www/index.html
+          ! grep -q 'serviceWorker.register' www/index.html
+      - name: Create Capacitor Android project
+        run: |
+          npm init -y >/dev/null
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npx cap init "Shadows of Eternity" sd.batch33.shadows --web-dir www
+          npx cap add android
+          pip install pillow >/dev/null
+          python3 android-build/android_icons.py
+          cp android-build/MainActivity.java android/app/src/main/java/sd/batch33/shadows/MainActivity.java
+          sed -i 's|<string name="app_name">.*</string>|<string name="app_name">Shadows of Eternity</string>|; s|<string name="title_activity_main">.*</string>|<string name="title_activity_main">Shadows of Eternity</string>|' android/app/src/main/res/values/strings.xml
+          sed -i -E 's/versionCode [0-9]+/versionCode ${{ github.run_number }}/; s/versionName "[^"]*"/versionName "1.${{ github.run_number }}"/' android/app/build.gradle
+          sed -i -E 's/compileSdkVersion = [0-9]+/compileSdkVersion = 35/; s/minSdkVersion = [0-9]+/minSdkVersion = 23/' android/variables.gradle
+          echo "android.suppressUnsupportedCompileSdk=35" >> android/gradle.properties
+          npx cap sync android
+      - name: Build APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../ShadowsOfEternity.apk
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: "Shadows of Eternity APK · نسخة ${{ github.run_number }}"
+          body: "نسخة أندرويد من اللعبة، تعمل بدون إنترنت. نزّل ShadowsOfEternity.apk وثبّته على الجوال."
+          files: ShadowsOfEternity.apk
